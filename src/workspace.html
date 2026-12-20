@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>长江雨课堂课件助手 · 下载、智能去重与双版导出</title>
+  <link rel="stylesheet" href="workspace.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <img src="../icons/icon48.png" alt="Logo" />
+      <div>
+        <h1>长江雨课堂课件助手</h1>
+        <p>批量抓取课程课件 · 智能识别重复页 · 同步输出「合并完整版」与「分开课件」</p>
+      </div>
+    </div>
+
+    <div class="topbar-controls">
+      <div class="origin-box">
+        <label for="originInput">雨课堂站点</label>
+        <input id="originInput" type="text" value="https://changjiang.yuketang.cn" placeholder="https://changjiang.yuketang.cn" />
+      </div>
+      <span class="status-pill" id="loginPill">
+        <span class="status-dot"></span>
+        <span id="loginPillText">正在检查登录状态...</span>
+      </span>
+      <button class="btn" id="refreshCoursesBtn">刷新课程</button>
+      <button class="btn btn-soft" id="importLocalBtn" title="支持导入本地多张 PPT 图片或文件夹，离线体验去重与合并">导入本地图片</button>
+      <input id="localFileInput" type="file" accept="image/*" multiple hidden />
+    </div>
+  </header>
+
+  <main class="layout">
+    <!-- Left Sidebar: Course Selection & Settings -->
+    <aside class="sidebar">
+      <!-- Step 1: Course Selection -->
+      <section class="card">
+        <div class="card-header">
+          <div class="card-title"><span class="step-badge">1</span>选择课程并扫描课件</div>
+          <span id="capturedInfoTag" style="font-size:11.5px;color:#b45309;font-weight:600;display:none;"></span>
+        </div>
+        <div class="card-body">
+          <div class="field">
+            <input class="input" id="courseSearchInput" type="text" placeholder="搜索课程名或老师..." />
+            <div class="course-list" id="courseList">
+              <div style="padding:18px;text-align:center;color:#64748b;font-size:12.5px;">正在加载课程列表...</div>
+            </div>
+          </div>
+
+          <div class="field">
+            <div class="field-label">
+              <span>或手动粘贴课程网址 / 课堂 ID</span>
+            </div>
+            <div class="manual-input-row">
+              <input class="input" id="manualClassroomInput" type="text" placeholder="如 studentLog/12345678 或纯数字 ID" />
+            </div>
+            <div class="field-hint">支持归档课程，或点击页面悬浮按钮自动带入</div>
+          </div>
+
+          <div class="field">
+            <label class="check-row">
+              <input type="checkbox" id="scanChapterCheck" checked />
+              <span>同时扫描「学习内容」章节树课件</span>
+            </label>
+          </div>
+
+          <div style="display:flex;gap:8px;">
+            <button class="btn btn-primary" id="scanCoursewareBtn" style="flex:1;">扫描全部课件</button>
+            <button class="btn" id="loadCapturedOnlyBtn" title="直接加载浏览雨课堂时实时捕获到的课件">仅载入捕获</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Step 2: Smart Deduplication Options -->
+      <section class="card">
+        <div class="card-header">
+          <div class="card-title"><span class="step-badge">2</span>智能去重设置</div>
+          <span style="font-size:11.5px;color:#64748b;">调整即实时生效</span>
+        </div>
+        <div class="card-body">
+          <div class="field">
+            <label class="check-row">
+              <input type="checkbox" id="dedupEnabledCheck" checked />
+              <span><strong>开启自动去除重复页</strong></span>
+            </label>
+          </div>
+
+          <div id="dedupControlsWrap">
+            <div class="field">
+              <div class="field-label"><span>视觉去重灵敏度预设</span></div>
+              <div class="preset-group">
+                <button type="button" class="preset-btn" data-threshold="99.5">严格 99.5%</button>
+                <button type="button" class="preset-btn active" data-threshold="97.5">标准 97.5%</button>
+                <button type="button" class="preset-btn" data-threshold="94.0">宽松 94.0%</button>
+              </div>
+              <div class="range-wrap">
+                <input type="range" id="thresholdSlider" min="85" max="100" step="0.5" value="97.5" />
+                <span class="range-val" id="thresholdVal">97.5%</span>
+              </div>
+              <div class="field-hint">100% 仅去除字节/链接完全一致页；标准 97.5% 可去除重编码压缩与微差重复页</div>
+            </div>
+
+            <div class="field">
+              <label class="check-row">
+                <input type="checkbox" id="ignoreCornerCheck" checked />
+                <span>忽略右下角页码 / 时间戳微差</span>
+              </label>
+            </div>
+
+            <div class="field">
+              <label class="check-row">
+                <input type="checkbox" id="foldAnimCheck" />
+                <span>合并连续动画增量页（仅保留最终完整页）</span>
+              </label>
+              <div class="field-hint">适用于老师按条点击出现 PPT 文字导致的多页连续递增</div>
+            </div>
+
+            <div class="field">
+              <label class="check-row">
+                <input type="checkbox" id="skipLowResCheck" checked />
+                <span><strong>自动剔除低清马赛克页（宽度 &lt; 400px）</strong></span>
+              </label>
+              <div class="field-hint">自动过滤雨课堂推送接口下发的 128×72 模糊缩略图，且同页重复时始终保留 1280×720 高清版</div>
+            </div>
+
+            <div class="field">
+              <label class="check-row">
+                <input type="checkbox" id="skipBlankCheck" />
+                <span>自动过滤纯白 / 纯色空白页</span>
+              </label>
+            </div>
+
+            <div class="field">
+              <div class="field-label"><span>跨课件重复页保留策略</span></div>
+              <select class="select" id="keepPolicySelect">
+                <option value="first" selected>保留首次出现（推荐：按教学进度在前保留）</option>
+                <option value="last">保留最后出现（若后续课程修改过讲义）</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <div class="field-label"><span>「分开课件」去重方式</span></div>
+              <select class="select" id="separateDedupSelect">
+                <option value="intra" selected>各课件内部去重（推荐：保留每份自身完整）</option>
+                <option value="sync">与合并版同步去重（跨课件重复页也剔除）</option>
+                <option value="none">保留每份原始全部页面（仅合并版去重）</option>
+              </select>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Step 3: PDF Quality & Metadata -->
+      <section class="card">
+        <div class="card-header">
+          <div class="card-title"><span class="step-badge">3</span>PDF 导出参数</div>
+        </div>
+        <div class="card-body">
+          <div class="field">
+            <div class="field-label"><span>图片嵌入画质</span></div>
+            <select class="select" id="qualityModeSelect">
+              <option value="original" selected>原图无损直嵌（最清晰、速度最快）</option>
+              <option value="compact">高清适度压缩（JPEG 84%，减小体积）</option>
+            </select>
+          </div>
+          <div class="field">
+            <label class="check-row">
+              <input type="checkbox" id="addBookmarksCheck" checked />
+              <span>合并版 PDF 自动添加各课件目录书签</span>
+            </label>
+          </div>
+        </div>
+      </section>
+    </aside>
+
+    <!-- Right Main Area -->
+    <section class="main-col">
+      <!-- Live Progress Banner -->
+      <div class="progress-banner" id="progressBanner">
+        <div class="progress-top">
+          <span id="progressText">准备中...</span>
+          <span id="progressPct">0%</span>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill" id="progressFill"></div>
+        </div>
+      </div>
+
+      <!-- Navigation Tabs -->
+      <nav class="tabs">
+        <button class="tab-btn active" data-tab="decks">
+          <span>1. 课件列表</span>
+          <span class="tab-pill" id="tabBadgeDecks">0</span>
+        </button>
+        <button class="tab-btn" data-tab="dedup">
+          <span>2. 去重预览与微调</span>
+          <span class="tab-pill" id="tabBadgeDedup">未分析</span>
+        </button>
+        <button class="tab-btn" data-tab="export">
+          <span>3. 导出两份课件</span>
+          <span class="tab-pill" id="tabBadgeExport">待就绪</span>
+        </button>
+      </nav>
+
+      <!-- TAB 1: Courseware Decks List -->
+      <div class="tab-panel active" id="panel-decks">
+        <div class="card">
+          <div class="deck-toolbar">
+            <div class="toolbar-group">
+              <button class="btn btn-sm" id="selectAllDecksBtn">全选</button>
+              <button class="btn btn-sm" id="unselectAllDecksBtn">全不选</button>
+              <button class="btn btn-sm" id="sortAscBtn">正序 (第1讲→最后)</button>
+              <button class="btn btn-sm" id="sortDescBtn">倒序</button>
+            </div>
+            <div class="toolbar-group">
+              <button class="filter-chip active" data-source="all">全部</button>
+              <button class="filter-chip" data-source="card">课件推送</button>
+              <button class="filter-chip" data-source="lesson">课堂PPT</button>
+              <button class="filter-chip" data-source="chapter">章节内容</button>
+              <button class="filter-chip" data-source="captured">页面捕获</button>
+            </div>
+            <input class="input" id="deckSearchInput" type="text" placeholder="筛选课件标题..." style="width:180px;padding:5px 9px;font-size:12.5px;" />
+          </div>
+
+          <div class="deck-list" id="deckList">
+            <div class="empty-state">
+              <h3>尚未扫描课件</h3>
+              <p>请在左侧选择一门长江雨课堂课程，然后点击「扫描全部课件」。您也可以先在浏览器打开雨课堂课件页，插件会自动实时捕获页面课件。</p>
+            </div>
+          </div>
+
+          <div class="action-footer">
+            <div id="deckSelectionSummary" style="font-size:13px;color:#475569;font-weight:600;">已选 0 份课件，共 0 页</div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button class="btn btn-soft" id="fetchAndPreviewBtn" disabled>拉取图片并预览去重</button>
+              <button class="btn btn-primary" id="fetchAndGoExportBtn" disabled>拉取去重并进入导出 →</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 2: Deduplication Preview & Manual Fine-Tuning -->
+      <div class="tab-panel" id="panel-dedup">
+        <div class="warn-banner" id="lowResWarnBanner">
+          <div class="warn-banner-head">
+            <span id="lowResWarnTitle">检测到部分「课件推送」为服务器下发的低清缩略图（如 128×72 马赛克）</span>
+            <button class="btn btn-sm" id="toggleDiagBtn">查看接口诊断信息</button>
+          </div>
+          <div id="lowResWarnBody"></div>
+          <div class="warn-diag-box" id="lowResDiagBox"></div>
+        </div>
+
+        <div class="stats-grid">
+          <div class="stat-card">
+            <div class="stat-label">选中课件原始总页数</div>
+            <div class="stat-value" id="statRawPages">0</div>
+            <div class="stat-note" id="statDeckCount">0 份课件</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">合并完整版保留页数</div>
+            <div class="stat-value blue" id="statMergedKept">0</div>
+            <div class="stat-note">所有课件拼接去重后</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">自动识别并去除重复页</div>
+            <div class="stat-value rose" id="statRemoved">0</div>
+            <div class="stat-note" id="statDedupRatio">去重率 0%</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">分开课件总页数</div>
+            <div class="stat-value emerald" id="statSeparatePages">0</div>
+            <div class="stat-note" id="statSeparateModeNote">各课件内部去重</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="deck-toolbar">
+            <div class="toolbar-group">
+              <button class="filter-chip active" data-dedup-view="removed">对比已去除的重复页 (<span id="removedViewCount">0</span>)</button>
+              <button class="filter-chip" data-dedup-view="kept">浏览合并版全部保留页 (<span id="keptViewCount">0</span>)</button>
+            </div>
+            <div class="toolbar-group">
+              <button class="btn btn-sm" id="resetManualOverridesBtn" style="display:none;">重置手动调整</button>
+              <button class="btn btn-primary btn-sm" id="gotoExportFromDedupBtn">确认无误，进入导出 →</button>
+            </div>
+          </div>
+
+          <div class="breakdown-bar" id="dedupBreakdownBar">
+            <span class="breakdown-pill">尚无分析数据，请先在「1. 课件列表」中拉取课件图片</span>
+          </div>
+
+          <div id="dedupContentContainer">
+            <div class="empty-state">
+              <h3>尚未拉取课件图片</h3>
+              <p>请先勾选需要下载的课件并点击「拉取图片并预览去重」，系统会为您对比每一页视觉相似度并展示详细的去重结果。</p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 3: Export Dual Courseware -->
+      <div class="tab-panel" id="panel-export">
+        <div class="dual-hero">
+          <h2>一键同时生成并保存「合并完整版」+「分开课件」</h2>
+          <p id="exportHeroSummary">请先完成课件拉取与去重分析，即可一键输出两份课件。</p>
+          <div class="hero-actions">
+            <button class="btn btn-lg btn-hero-white" id="saveBothToFolderBtn" disabled>
+              选择文件夹，一键保存两份课件（推荐）
+            </button>
+            <button class="btn btn-lg btn-hero-glass" id="downloadBothBrowserBtn" disabled>
+              浏览器直接下载两份（合并 PDF + 分开 ZIP）
+            </button>
+          </div>
+        </div>
+
+        <div class="export-grid">
+          <!-- Card 1: Merged PDF -->
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title">第一份：合并去重完整版（全部接在一起）</div>
+            </div>
+            <div class="card-body">
+              <div class="field">
+                <div class="field-label"><span>导出文件名</span></div>
+                <input class="input" id="mergedFilenameInput" type="text" value="课程课件_合并去重完整版.pdf" />
+              </div>
+              <div class="field" id="mergedMetaInfo" style="font-size:12.5px;color:#475569;background:#f8fafc;padding:10px 12px;border-radius:8px;border:1px solid #e2e8f0;">
+                待拉取课件图片后展示页数与书签目录信息
+              </div>
+              <button class="btn btn-primary" id="downloadMergedOnlyBtn" style="width:100%;" disabled>
+                单独下载合并完整版 PDF
+              </button>
+            </div>
+          </div>
+
+          <!-- Card 2: Separate PDFs -->
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title">第二份：分开的课件（每份独立 PDF）</div>
+            </div>
+            <div class="card-body">
+              <div class="field">
+                <div class="field-label"><span>压缩包文件名</span></div>
+                <input class="input" id="separateZipFilenameInput" type="text" value="课程课件_分开课件包.zip" />
+              </div>
+              <div class="field" id="separateMetaInfo" style="font-size:12.5px;color:#475569;background:#f8fafc;padding:10px 12px;border-radius:8px;border:1px solid #e2e8f0;">
+                待拉取课件图片后展示各独立课件清单
+              </div>
+              <div class="field">
+                <label class="check-row">
+                  <input type="checkbox" id="skipMosaicSeparateCheck" checked />
+                  <span>导出分开课件时，自动跳过含大量马赛克页的低清课件</span>
+                </label>
+                <div class="field-hint">若同内容已有 1280×720 高清课堂 PPT，勾选此项可避免生成模糊 PDF</div>
+              </div>
+              <button class="btn btn-emerald" id="downloadSeparateZipBtn" style="width:100%;" disabled>
+                下载全部「分开课件」ZIP 压缩包
+              </button>
+
+              <div class="sep-list" id="separateDeckExportList"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Image Zoom Lightbox -->
+  <div class="lightbox" id="lightbox">
+    <div class="lightbox-inner">
+      <div class="lightbox-bar">
+        <span id="lightboxCaption">预览</span>
+        <button class="btn btn-sm" id="lightboxCloseBtn">关闭</button>
+      </div>
+      <img id="lightboxImg" src="" alt="Slide Preview" />
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div class="toast" id="toast"></div>
+
+  <script type="module" src="workspace.js"></script>
+</body>
+</html>

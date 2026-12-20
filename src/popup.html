@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>长江雨课堂课件助手</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      width: 340px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: #f8fafc;
+      color: #0f172a;
+      padding: 16px;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .header img {
+      width: 34px;
+      height: 34px;
+      border-radius: 8px;
+    }
+    .title {
+      font-size: 15px;
+      font-weight: 700;
+      color: #0f172a;
+    }
+    .subtitle {
+      font-size: 12px;
+      color: #64748b;
+      margin-top: 2px;
+    }
+    .status-card {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      padding: 11px 12px;
+      margin-bottom: 14px;
+      font-size: 12.5px;
+      line-height: 1.5;
+    }
+    .status-row {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-weight: 600;
+      color: #1e293b;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #94a3b8;
+      flex-shrink: 0;
+    }
+    .dot.active { background: #10b981; }
+    .status-meta {
+      margin-top: 4px;
+      color: #64748b;
+      font-size: 12px;
+      word-break: break-all;
+    }
+    .btn {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      width: 100%;
+      border: none;
+      border-radius: 10px;
+      padding: 11px 14px;
+      font-size: 13.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s ease, transform 0.12s ease;
+    }
+    .btn-primary {
+      background: linear-gradient(135deg, #1d4ed8, #2563eb);
+      color: #ffffff;
+      box-shadow: 0 4px 12px rgba(37, 99, 235, 0.28);
+      margin-bottom: 9px;
+    }
+    .btn-primary:hover {
+      background: linear-gradient(135deg, #1e40af, #1d4ed8);
+    }
+    .btn-secondary {
+      background: #ffffff;
+      color: #334155;
+      border: 1px solid #cbd5e1;
+      font-size: 12.5px;
+      padding: 8px 12px;
+    }
+    .btn-secondary:hover {
+      background: #f1f5f9;
+    }
+    .steps {
+      margin-top: 14px;
+      padding-top: 12px;
+      border-top: 1px solid #e2e8f0;
+      font-size: 12px;
+      color: #475569;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .step-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 7px;
+    }
+    .step-num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 17px;
+      height: 17px;
+      border-radius: 50%;
+      background: #dbeafe;
+      color: #1d4ed8;
+      font-weight: 700;
+      font-size: 11px;
+      flex-shrink: 0;
+      margin-top: 1px;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <img src="../icons/icon48.png" alt="Logo" />
+    <div>
+      <div class="title">长江雨课堂课件助手</div>
+      <div class="subtitle">批量下载 · 智能去重 · 合并版 + 分开版</div>
+    </div>
+  </div>
+
+  <div class="status-card">
+    <div class="status-row">
+      <span class="dot" id="statusDot"></span>
+      <span id="statusTitle">正在检测雨课堂页面...</span>
+    </div>
+    <div class="status-meta" id="statusMeta">默认接入 changjiang.yuketang.cn</div>
+  </div>
+
+  <button class="btn btn-primary" id="openWorkspaceBtn">
+    打开课件下载与去重工作台
+  </button>
+  <button class="btn btn-secondary" id="openYktBtn">
+    前往长江雨课堂官网登录 / 选课
+  </button>
+
+  <div class="steps">
+    <div class="step-item">
+      <span class="step-num">1</span>
+      <span>先在浏览器登录 <strong>长江雨课堂</strong>（无需复制 Cookie）</span>
+    </div>
+    <div class="step-item">
+      <span class="step-num">2</span>
+      <span>在工作台选择课程，一键扫描推送课件、课堂 PPT 与章节内容</span>
+    </div>
+    <div class="step-item">
+      <span class="step-num">3</span>
+      <span>自动去重预览后，同时保存<strong>合并完整版 PDF</strong>与<strong>分开课件</strong></span>
+    </div>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

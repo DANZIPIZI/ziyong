@@ -1,0 +1,62 @@
+{
+  "manifest_version": 3,
+  "name": "长江雨课堂课件助手",
+  "version": "1.2.0",
+  "description": "一键抓取长江雨课堂整门课程课件，智能去除重复页，同时导出合并完整版 PDF（带目录书签）与各课件分开版 PDF/ZIP。",
+  "permissions": [
+    "storage",
+    "tabs",
+    "downloads",
+    "cookies"
+  ],
+  "host_permissions": [
+    "https://changjiang.yuketang.cn/*",
+    "https://*.yuketang.cn/*",
+    "https://*.xuetangx.com/*",
+    "https://*.aliyuncs.com/*",
+    "https://*.qiniucdn.com/*",
+    "https://*.qbox.me/*",
+    "https://*/*"
+  ],
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "长江雨课堂课件助手",
+    "default_popup": "src/popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "background": {
+    "service_worker": "src/background.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.yuketang.cn/*"
+      ],
+      "js": [
+        "src/page-interceptor.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://*.yuketang.cn/*"
+      ],
+      "js": [
+        "src/content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}
