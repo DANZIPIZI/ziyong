@@ -1174,6 +1174,12 @@ button, input, select {
   display: block;
 }
 
+.warn-banner-danger {
+  background: var(--rose-soft);
+  border-color: #fda4af;
+  color: #9f1239;
+}
+
 .warn-banner-head {
   display: flex;
   align-items: center;

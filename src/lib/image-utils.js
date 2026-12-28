@@ -1,12 +1,12 @@
 /**
  * Browser-side slide image fetcher, HD candidate prober, JPEG normalizer,
- * and anti-aliased perceptual fingerprint extractor.
+ * and ink-preserving perceptual fingerprint extractor (v1.3.0).
  *
- * Improvements:
- *  - Multi-step mipmap-style downscaling (eliminates 40:1 bilinear aliasing when comparing HD vs low-res slides)
- *  - Automatic HD candidate probing: if primary URL returns low-res (< 600px wide), probes alternate
- *    slide URL fields (CoverAlt / Background.Data / Shapes) and non-signed CDN resize-stripped variants
- *  - Records actual resolution & low-res mosaic flags per slide and per deck for UI diagnostics
+ * Key upgrades:
+ *  - High-precision 64x36 mean grayscale grid + 64x36 ink-contrast grid (computed from 256x144)
+ *    so thin math formulas and small subtitle lines never average away into false-positive duplicates
+ *  - Automatic second-pass low-concurrency retry recovery for transiently failed slides + explicit failed list
+ *  - Progressive mipmap-style downscaling & aspect-ratio guarded HD candidate probing
  */
 
 import {
@@ -14,11 +14,13 @@ import {
   GRID_W,
   analyzeGrayscaleGrid,
   computeDHashFrom9x8,
+  computeInkGridFromHiRes,
 } from './dedup-engine.js';
 import { canonicalImageUrl, runWithConcurrency, sleep } from './utils.js';
 
 export const LOW_RES_MOSAIC_MAX_WIDTH = 400;
 export const HD_PROBE_THRESHOLD_WIDTH = 600;
+const HIRES_SCALE = 4; // 64*4 = 256, 36*4 = 144
 
 /**
  * Fast 64-bit hex FNV-1a hash of a Uint8Array (for instant exact-duplicate matching).
@@ -115,7 +117,6 @@ export function buildUnsignedHdUrlVariant(url) {
   try {
     const u = new URL(url);
     const qsLower = u.search.toLowerCase();
-    // Do not strip query params from cryptographically signed URLs (would 403)
     const isSigned =
       qsLower.includes('signature=') ||
       qsLower.includes('ossaccesskeyid=') ||
@@ -140,9 +141,9 @@ export function buildUnsignedHdUrlVariant(url) {
 }
 
 /**
- * Fetch image bytes from a slide URL with retries and smart credential handling.
+ * Fetch image bytes from a slide URL with exponential backoff retries and smart credential handling.
  */
-async function fetchImageBytes(url, retries = 3) {
+async function fetchImageBytes(url, retries = 4) {
   let lastError;
   for (let attempt = 0; attempt < retries; attempt++) {
     try {
@@ -165,7 +166,10 @@ async function fetchImageBytes(url, retries = 3) {
       return bytes;
     } catch (err) {
       lastError = err;
-      await sleep(300 * (attempt + 1));
+      if (attempt < retries - 1) {
+        const backoff = Math.round(400 * Math.pow(1.9, attempt) + Math.random() * 200);
+        await sleep(backoff);
+      }
     }
   }
   throw lastError || new Error('图片下载失败');
@@ -173,8 +177,6 @@ async function fetchImageBytes(url, retries = 3) {
 
 /**
  * Fetch the highest-resolution available image bytes for a slide descriptor.
- * If the primary URL yields a low-res image (< 600px wide), probes CDN-cleaned variants
- * and alternate candidate URLs from the slide object and keeps the highest resolution.
  */
 async function fetchBestSlideBytes(slide) {
   if (slide.localBytes instanceof Uint8Array) {
@@ -186,7 +188,6 @@ async function fetchBestSlideBytes(slide) {
   let bestDims = probeImageDimensions(bestBytes);
   let bestArea = bestDims ? bestDims.width * bestDims.height : 0;
 
-  // If primary image is suspiciously small (e.g. 128x72 or 512x288), probe alternatives!
   if (bestDims && bestDims.width < HD_PROBE_THRESHOLD_WIDTH) {
     const extras = [];
     const seen = new Set([slide.url]);
@@ -217,8 +218,6 @@ async function fetchBestSlideBytes(slide) {
         const altDims = probeImageDimensions(altBytes);
         if (!altDims || altDims.width <= 0 || altDims.height <= 0) continue;
 
-        // Guard against narrow banner/strip sub-elements replacing a full slide:
-        // Reject candidates whose aspect ratio is extreme (>2.4 or <0.4) or diverges >20% from base slide
         const altAr = altDims.width / altDims.height;
         const baseAr = bestDims && bestDims.height > 0 ? bestDims.width / bestDims.height : 0;
         if (altAr > 2.4 || altAr < 0.4) continue;
@@ -230,7 +229,7 @@ async function fetchBestSlideBytes(slide) {
           bestUrl = altUrl;
           bestDims = altDims;
           bestArea = altArea;
-          if (altDims.width >= 960) break; // Found full HD!
+          if (altDims.width >= 960) break;
         }
       } catch {
         // Alternate probe failed; ignore gracefully
@@ -242,15 +241,13 @@ async function fetchBestSlideBytes(slide) {
 }
 
 /**
- * Progressive multi-step canvas downscaling to avoid single-step 40:1 bilinear aliasing.
- * Produces consistent low-pass filtered thumbnails whether source is 1920x1080 or 128x72.
+ * Progressive multi-step canvas downscaling to avoid single-step bilinear aliasing.
  */
 function downscaleProgressive(bitmap, targetW, targetH) {
   let curSrc = bitmap;
   let curW = bitmap.width;
   let curH = bitmap.height;
 
-  // Halve iteratively until within 2x of target dimensions
   while (curW > targetW * 2 && curH > targetH * 2) {
     const nextW = Math.max(targetW, Math.round(curW / 2));
     const nextH = Math.max(targetH, Math.round(curH / 2));
@@ -284,12 +281,13 @@ function downscaleProgressive(bitmap, targetW, targetH) {
 
 /**
  * Decode an image Blob into a reusable canvas pipeline to compute:
- * - anti-aliased perceptual fingerprint (32x24 gray grid + 9x8 dHash + bg/fg + 4x4 block means)
+ * - High-precision 64x36 mean grayscale grid + 64x36 ink-contrast grid (from 256x144)
+ * - 9x8 dHash + bg/fg/blank stats + 4x4 block means
  * - thumbnail DataURL (for visual dedup preview)
- * - PDF-ready JPEG Uint8Array (lossless pass-through for valid JPEG in 'original' mode, or Canvas JPEG)
+ * - PDF-ready JPEG Uint8Array
  */
 export async function processImageBytes(rawBytes, options = {}) {
-  const qualityMode = options.qualityMode || 'original'; // 'original' | 'compact'
+  const qualityMode = options.qualityMode || 'original';
   const compactQuality = Number(options.compactQuality ?? 0.84);
   const jpegInfo = parseJpegInfo(rawBytes);
   const mime = jpegInfo ? 'image/jpeg' : 'image/png';
@@ -300,34 +298,63 @@ export async function processImageBytes(rawBytes, options = {}) {
   const height = bitmap.height;
 
   try {
-    // 1. Progressive anti-aliased 32x24 grayscale grid
-    const gridCanvas = downscaleProgressive(bitmap, GRID_W, GRID_H);
-    const rgba32 = gridCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, GRID_W, GRID_H).data;
+    // 1. Progressive downscale to 256x144 so thin formulas & text stay sharp for ink extraction
+    const hiW = GRID_W * HIRES_SCALE;
+    const hiH = GRID_H * HIRES_SCALE;
+    const hiCanvas = downscaleProgressive(bitmap, hiW, hiH);
+    const hiRgba = hiCanvas
+      .getContext('2d', { willReadFrequently: true })
+      .getImageData(0, 0, hiW, hiH).data;
 
-    const grid = new Uint8Array(GRID_W * GRID_H);
-    for (let i = 0, p = 0; i < grid.length; i++, p += 4) {
-      grid[i] = Math.round(0.299 * rgba32[p] + 0.587 * rgba32[p + 1] + 0.114 * rgba32[p + 2]);
+    const hiGray = new Uint8Array(hiW * hiH);
+    for (let i = 0, p = 0; i < hiGray.length; i++, p += 4) {
+      hiGray[i] = Math.round(0.299 * hiRgba[p] + 0.587 * hiRgba[p + 1] + 0.114 * hiRgba[p + 2]);
     }
 
-    // 2. 9x8 grayscale grid for 64-bit dHash (downscaled from 32x24 cleanly)
+    // Pool 256x144 -> 64x36 mean grayscale grid (exact 4x4 box average)
+    const grid = new Uint8Array(GRID_W * GRID_H);
+    for (let gy = 0; gy < GRID_H; gy++) {
+      for (let gx = 0; gx < GRID_W; gx++) {
+        let sum = 0;
+        const y0 = gy * HIRES_SCALE;
+        const x0 = gx * HIRES_SCALE;
+        for (let dy = 0; dy < HIRES_SCALE; dy++) {
+          const row = (y0 + dy) * hiW + x0;
+          for (let dx = 0; dx < HIRES_SCALE; dx++) {
+            sum += hiGray[row + dx];
+          }
+        }
+        grid[gy * GRID_W + gx] = Math.round(sum / (HIRES_SCALE * HIRES_SCALE));
+      }
+    }
+
+    const stats = analyzeGrayscaleGrid(grid);
+    const inkGrid = computeInkGridFromHiRes(hiGray, hiW, hiH, stats.bgColor);
+
+    // Refine blank detection using inkGrid too (prevents sparse-formula slide from ever looking blank!)
+    let inkCells = 0;
+    for (let i = 0; i < inkGrid.length; i++) {
+      if (inkGrid[i] > 28) inkCells += 1;
+    }
+    const isBlank = stats.isBlank && inkCells <= 6;
+
+    // 2. 9x8 grayscale grid for 64-bit dHash
     const hashCanvas = document.createElement('canvas');
     hashCanvas.width = 9;
     hashCanvas.height = 8;
     const hCtx = hashCanvas.getContext('2d', { willReadFrequently: true });
     hCtx.imageSmoothingEnabled = true;
     hCtx.imageSmoothingQuality = 'high';
-    hCtx.drawImage(gridCanvas, 0, 0, 9, 8);
+    hCtx.drawImage(hiCanvas, 0, 0, 9, 8);
     const rgba9 = hCtx.getImageData(0, 0, 9, 8).data;
 
     const gray9x8 = new Uint8Array(72);
     for (let i = 0, p = 0; i < 72; i++, p += 4) {
       gray9x8[i] = Math.round(0.299 * rgba9[p] + 0.587 * rgba9[p + 1] + 0.114 * rgba9[p + 2]);
     }
-
     const { dHashHi, dHashLo } = computeDHashFrom9x8(gray9x8);
-    const stats = analyzeGrayscaleGrid(grid);
 
-    // 3. Thumbnail preview for UI inspector (~200px wide)
+    // 3. Thumbnail preview (~200px wide)
     const thumbW = Math.min(200, Math.max(128, width));
     const thumbH = Math.max(1, Math.round((height / width) * thumbW));
     const thumbCanvas = document.createElement('canvas');
@@ -342,10 +369,7 @@ export async function processImageBytes(rawBytes, options = {}) {
     // 4. PDF-ready JPEG bytes
     let jpegBytes = rawBytes;
     let colorComponents = jpegInfo?.components || 3;
-    const needReencode =
-      !jpegInfo ||
-      !jpegInfo.pdfDirectSafe ||
-      qualityMode === 'compact';
+    const needReencode = !jpegInfo || !jpegInfo.pdfDirectSafe || qualityMode === 'compact';
 
     if (needReencode) {
       const outCanvas = document.createElement('canvas');
@@ -373,11 +397,13 @@ export async function processImageBytes(rawBytes, options = {}) {
         width,
         height,
         grid,
+        inkGrid,
         dHashHi,
         dHashLo,
         bgColor: stats.bgColor,
         fgCount: stats.fgCount,
-        isBlank: stats.isBlank,
+        inkCells,
+        isBlank,
         blockMeans: stats.blockMeans,
       },
     };
@@ -387,8 +413,8 @@ export async function processImageBytes(rawBytes, options = {}) {
 }
 
 /**
- * Download & analyze all slides across selected decks with bounded concurrency.
- * Reuses already-cached processed slide objects by URL/uid so re-runs are instantaneous!
+ * Download & analyze all slides across selected decks with bounded concurrency
+ * plus an automatic low-concurrency recovery pass for any transiently failed slides.
  */
 export async function fetchAndAnalyzeDecks(selectedDecks, cacheMap, options = {}, onProgress) {
   const qualityMode = options.qualityMode || 'original';
@@ -411,55 +437,84 @@ export async function fetchAndAnalyzeDecks(selectedDecks, cacheMap, options = {}
   }
 
   let completed = 0;
-  let failed = 0;
   const processedByUid = new Map();
+  let failedTasks = [];
 
+  async function processOneTask(task) {
+    const cacheKey = `${task.slide.url}::${qualityMode}::v13`;
+    let cachedEntry = cacheMap.get(cacheKey);
+    if (!cachedEntry) {
+      const { bytes, usedUrl } = await fetchBestSlideBytes(task.slide);
+      const media = await processImageBytes(bytes, { qualityMode });
+      cachedEntry = { media, usedUrl };
+      cacheMap.set(cacheKey, cachedEntry);
+    }
+
+    const { media, usedUrl } = cachedEntry;
+    processedByUid.set(task.uid, {
+      uid: task.uid,
+      deckId: task.deckId,
+      deckTitle: task.deckTitle,
+      pageNumber: task.pageNumber,
+      apiPageIndex: task.slide.pageIndex ?? task.pageNumber,
+      url: usedUrl || task.slide.url,
+      urlField: task.slide.urlField || '',
+      isThumbnailFallback: Boolean(task.slide.isThumbnailFallback),
+      debugFields: task.slide.debugFields,
+      canonicalUrl: canonicalImageUrl(usedUrl || task.slide.url),
+      byteHash: media.byteHash,
+      width: media.width,
+      height: media.height,
+      isLowResMosaic: media.isLowResMosaic,
+      jpegBytes: media.jpegBytes,
+      colorComponents: media.colorComponents,
+      thumbDataUrl: media.thumbDataUrl,
+      fingerprint: media.fingerprint,
+    });
+  }
+
+  // Pass 1: Concurrent download
   await runWithConcurrency(tasks, concurrency, async (task) => {
-    const cacheKey = `${task.slide.url}::${qualityMode}`;
     try {
-      let cachedEntry = cacheMap.get(cacheKey);
-      if (!cachedEntry) {
-        const { bytes, usedUrl } = await fetchBestSlideBytes(task.slide);
-        const media = await processImageBytes(bytes, { qualityMode });
-        cachedEntry = { media, usedUrl };
-        cacheMap.set(cacheKey, cachedEntry);
-      }
-
-      const { media, usedUrl } = cachedEntry;
-      processedByUid.set(task.uid, {
-        uid: task.uid,
-        deckId: task.deckId,
-        deckTitle: task.deckTitle,
-        pageNumber: task.pageNumber,
-        url: usedUrl || task.slide.url,
-        urlField: task.slide.urlField || '',
-        isThumbnailFallback: Boolean(task.slide.isThumbnailFallback),
-        debugFields: task.slide.debugFields,
-        canonicalUrl: canonicalImageUrl(usedUrl || task.slide.url),
-        byteHash: media.byteHash,
-        width: media.width,
-        height: media.height,
-        isLowResMosaic: media.isLowResMosaic,
-        jpegBytes: media.jpegBytes,
-        colorComponents: media.colorComponents,
-        thumbDataUrl: media.thumbDataUrl,
-        fingerprint: media.fingerprint,
-      });
+      await processOneTask(task);
     } catch (err) {
-      failed += 1;
-      console.warn(`[YKT Helper] Failed to fetch slide ${task.uid}:`, err);
+      failedTasks.push({ task, error: err?.message || '加载失败' });
     } finally {
       completed += 1;
       onProgress?.({
         completed,
         total: tasks.length,
-        failed,
+        failed: failedTasks.length,
         currentDeck: task.deckTitle,
       });
     }
   });
 
-  // Reconstruct ordered decks with resolution diagnostics
+  // Pass 2: Automatic gentle retry recovery (concurrency=2) so CDN hiccups don't cause missing pages!
+  if (failedTasks.length > 0) {
+    const toRetry = failedTasks;
+    failedTasks = [];
+    let retried = 0;
+    await sleep(600);
+    await runWithConcurrency(toRetry, 2, async ({ task }) => {
+      try {
+        await processOneTask(task);
+      } catch (err) {
+        failedTasks.push({ task, error: err?.message || '加载失败' });
+        console.warn(`[YKT Helper] Slide permanently failed ${task.uid}:`, err);
+      } finally {
+        retried += 1;
+        onProgress?.({
+          completed: tasks.length - toRetry.length + retried,
+          total: tasks.length,
+          failed: failedTasks.length,
+          currentDeck: `重试失败页 (${retried}/${toRetry.length})：${task.deckTitle}`,
+        });
+      }
+    });
+  }
+
+  // Reconstruct ordered decks preserving exact slide sequence
   const analyzedDecks = selectedDecks.map((deck) => {
     const slides = [];
     let minWidth = Infinity;
@@ -490,5 +545,14 @@ export async function fetchAndAnalyzeDecks(selectedDecks, cacheMap, options = {}
     };
   });
 
-  return { analyzedDecks, totalTasks: tasks.length, failed };
+  const failedSlides = failedTasks.map(({ task, error }) => ({
+    uid: task.uid,
+    deckId: task.deckId,
+    deckTitle: task.deckTitle,
+    pageNumber: task.pageNumber,
+    url: task.slide.url,
+    error,
+  }));
+
+  return { analyzedDecks, totalTasks: tasks.length, failed: failedSlides.length, failedSlides };
 }

@@ -86,14 +86,22 @@
       const s = rawSlides[i];
       const url = extractUrl(s);
       if (!url) continue;
+      const rawIdx = s?.PageIndex ?? s?.pageIndex ?? s?.Index ?? s?.index ?? s?.Page ?? s?.page;
+      const parsedIdx = rawIdx !== null && rawIdx !== undefined && rawIdx !== '' && Number.isFinite(Number(rawIdx))
+        ? Number(rawIdx)
+        : i + 1;
       slides.push({
         slideId: String(s?.ID || s?.id || s?.SlideID || s?.slide_id || i + 1),
-        pageIndex: Number(s?.Index ?? s?.index ?? s?.Page ?? s?.page ?? i + 1),
+        pageIndex: parsedIdx,
         originalOrder: i,
         url,
         width: Number(s?.Width || s?.width || width || 0),
         height: Number(s?.Height || s?.height || height || 0),
       });
+    }
+
+    if (slides.length > 1) {
+      slides.sort((a, b) => (a.pageIndex - b.pageIndex) || (a.originalOrder - b.originalOrder));
     }
 
     if (slides.length === 0) return;

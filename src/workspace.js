@@ -32,8 +32,10 @@ const state = {
   selectedDeckIds: new Set(),
   sourceFilter: 'all',
   deckSearch: '',
-  analyzedDecks: [],      // Fetched decks with media + fingerprints
-  mediaCache: new Map(),  // `${url}::${qualityMode}` -> processed image payload
+  analyzedDecks: [],      // Fetched decks with media + fingerprints (in active deck order)
+  analyzedDeckCache: new Map(), // deckId -> analyzedDeck (keeps order/checkbox toggles instant)
+  failedSlides: [],       // Slides that permanently failed after retry pass
+  mediaCache: new Map(),  // `${url}::${qualityMode}::v13` -> processed image payload
   dedupResult: null,
   dedupView: 'removed',   // 'removed' | 'kept'
   manualKeepIds: new Set(),
@@ -69,11 +71,16 @@ const els = {
   foldAnimCheck: $('foldAnimCheck'),
   skipLowResCheck: $('skipLowResCheck'),
   skipBlankCheck: $('skipBlankCheck'),
+  revisionPolicySelect: $('revisionPolicySelect'),
   keepPolicySelect: $('keepPolicySelect'),
   separateDedupSelect: $('separateDedupSelect'),
   qualityModeSelect: $('qualityModeSelect'),
   addBookmarksCheck: $('addBookmarksCheck'),
   skipMosaicSeparateCheck: $('skipMosaicSeparateCheck'),
+  failedSlidesBanner: $('failedSlidesBanner'),
+  failedSlidesTitle: $('failedSlidesTitle'),
+  failedSlidesBody: $('failedSlidesBody'),
+  retryFailedSlidesBtn: $('retryFailedSlidesBtn'),
   lowResWarnBanner: $('lowResWarnBanner'),
   lowResWarnTitle: $('lowResWarnTitle'),
   lowResWarnBody: $('lowResWarnBody'),
@@ -93,6 +100,7 @@ const els = {
   unselectAllDecksBtn: $('unselectAllDecksBtn'),
   sortAscBtn: $('sortAscBtn'),
   sortDescBtn: $('sortDescBtn'),
+  sortTitleBtn: $('sortTitleBtn'),
   deckSearchInput: $('deckSearchInput'),
   deckList: $('deckList'),
   deckSelectionSummary: $('deckSelectionSummary'),
@@ -159,6 +167,7 @@ function setBusy(flag) {
   els.refreshCoursesBtn.disabled = flag;
   els.fetchAndPreviewBtn.disabled = flag || state.selectedDeckIds.size === 0;
   els.fetchAndGoExportBtn.disabled = flag || state.selectedDeckIds.size === 0;
+  if (els.retryFailedSlidesBtn) els.retryFailedSlidesBtn.disabled = flag;
   const ready = !flag && Boolean(state.dedupResult && state.dedupResult.stats.rawTotalPages > 0);
   els.saveBothToFolderBtn.disabled = !ready;
   els.downloadBothBrowserBtn.disabled = !ready;
@@ -198,6 +207,7 @@ function getDedupOptions() {
     skipLowResMosaic: els.skipLowResCheck.checked,
     preferHighRes: true,
     skipBlankSlides: els.skipBlankCheck.checked,
+    revisionPolicy: els.revisionPolicySelect.value,
     keepPolicy: els.keepPolicySelect.value,
     separateDedupMode: els.separateDedupSelect.value,
     manualKeepIds: state.manualKeepIds,
@@ -364,6 +374,8 @@ async function handleScanCourseware() {
     state.decks = decks;
     state.selectedDeckIds = new Set(decks.map((d) => d.id));
     state.analyzedDecks = [];
+    state.analyzedDeckCache.clear();
+    state.failedSlides = [];
     state.dedupResult = null;
     state.manualKeepIds.clear();
     state.manualRemoveIds.clear();
@@ -414,6 +426,8 @@ async function handleLoadCapturedOnly() {
   state.selectedDeckIds = new Set(state.decks.map((d) => d.id));
   state.currentCourseName = '长江雨课堂_捕获课件';
   state.analyzedDecks = [];
+  state.analyzedDeckCache.clear();
+  state.failedSlides = [];
   state.dedupResult = null;
   state.manualKeepIds.clear();
   state.manualRemoveIds.clear();
@@ -575,6 +589,7 @@ function renderDeckList() {
       else state.selectedDeckIds.delete(id);
       row.classList.toggle('unchecked', !e.target.checked);
       updateDeckSummary();
+      syncAnalyzedDecksOrder();
     });
 
     row.querySelector('.deck-title-input').addEventListener('change', (e) => {
@@ -582,6 +597,8 @@ function renderDeckList() {
       if (d) {
         d.title = e.target.value.trim() || d.title;
         // Also update analyzed deck title if already fetched
+        const cached = state.analyzedDeckCache.get(id);
+        if (cached) cached.title = d.title;
         const ad = state.analyzedDecks.find((x) => x.id === id);
         if (ad) {
           ad.title = d.title;
@@ -595,6 +612,7 @@ function renderDeckList() {
       if (idx > 0) {
         [state.decks[idx - 1], state.decks[idx]] = [state.decks[idx], state.decks[idx - 1]];
         renderDeckList();
+        syncAnalyzedDecksOrder(true);
       }
     });
 
@@ -603,9 +621,40 @@ function renderDeckList() {
       if (idx >= 0 && idx < state.decks.length - 1) {
         [state.decks[idx], state.decks[idx + 1]] = [state.decks[idx + 1], state.decks[idx]];
         renderDeckList();
+        syncAnalyzedDecksOrder(true);
       }
     });
   });
+}
+
+/**
+ * Keep `state.analyzedDecks` strictly synchronized with the user's deck ordering & checkboxes
+ * whenever decks have already been fetched, so ↑/↓/排序/勾选 immediately updates merged output!
+ */
+function syncAnalyzedDecksOrder(notifyReorder = false) {
+  if (state.analyzedDeckCache.size === 0) return;
+  const selectedDecks = state.decks.filter((d) => state.selectedDeckIds.has(d.id));
+  const synced = [];
+  let missingCount = 0;
+
+  for (const d of selectedDecks) {
+    const cached = state.analyzedDeckCache.get(d.id);
+    if (cached) {
+      cached.title = d.title;
+      synced.push(cached);
+    } else {
+      missingCount += 1;
+    }
+  }
+
+  state.analyzedDecks = synced;
+  recomputeDedupAndRender();
+
+  if (missingCount > 0) {
+    showToast(`新增勾选了 ${missingCount} 份尚未拉取的课件，请点击「拉取图片并预览去重」更新`, 'info');
+  } else if (notifyReorder && synced.length > 0) {
+    showToast('课件顺序已实时同步到去重与合并预览', 'info');
+  }
 }
 
 /* ===========================
@@ -625,7 +674,7 @@ async function handleFetchAndAnalyze(targetTab = 'dedup') {
 
   try {
     const qualityMode = els.qualityModeSelect.value;
-    const { analyzedDecks, totalTasks, failed } = await fetchAndAnalyzeDecks(
+    const { analyzedDecks, totalTasks, failed, failedSlides } = await fetchAndAnalyzeDecks(
       selectedDecks,
       state.mediaCache,
       { qualityMode, concurrency: 6 },
@@ -640,18 +689,22 @@ async function handleFetchAndAnalyze(targetTab = 'dedup') {
     );
 
     state.analyzedDecks = analyzedDecks;
+    for (const ad of analyzedDecks) {
+      state.analyzedDeckCache.set(ad.id, ad);
+    }
+    state.failedSlides = failedSlides || [];
     state.manualKeepIds.clear();
     state.manualRemoveIds.clear();
 
-    setProgress(true, '正在执行智能重复页比对...', 98);
+    setProgress(true, '正在执行智能序列对齐与重复页比对...', 98);
     recomputeDedupAndRender();
     switchTab(targetTab);
 
     const st = state.dedupResult.stats;
     if (failed > 0) {
       showToast(
-        `分析完成（${failed}/${totalTasks} 页加载失败已跳过）。合并版保留 ${st.mergedKeptPages} 页，已去重 ${st.mergedRemovedPages} 页。`,
-        'info'
+        `分析完成，但有 ${failed}/${totalTasks} 页因网络波动加载失败！可在「去重预览」顶部点击「一键重试失败页面」补全。`,
+        'error'
       );
     } else {
       showToast(
@@ -683,6 +736,7 @@ function recomputeDedupAndRender() {
 function renderDedupTab() {
   const res = state.dedupResult;
   if (!res) {
+    els.failedSlidesBanner.classList.remove('show');
     els.lowResWarnBanner.classList.remove('show');
     els.tabBadgeDedup.textContent = '未分析';
     els.statRawPages.textContent = '0';
@@ -727,6 +781,22 @@ function renderDedupTab() {
   const hasManual = state.manualKeepIds.size > 0 || state.manualRemoveIds.size > 0;
   els.resetManualOverridesBtn.style.display = hasManual ? 'inline-flex' : 'none';
 
+  // Show failed slides warning banner with 1-click retry so network hiccups never cause silent missing pages
+  if (state.failedSlides && state.failedSlides.length > 0) {
+    els.failedSlidesBanner.classList.add('show');
+    els.failedSlidesTitle.textContent = `有 ${state.failedSlides.length} 页图片加载失败（已自动重试过一次），建议补全以免缺页`;
+    const previewList = state.failedSlides
+      .slice(0, 8)
+      .map((f) => `「${f.deckTitle}」第 ${f.pageNumber} 页`)
+      .join('、');
+    const suffix = state.failedSlides.length > 8 ? ` 等共 ${state.failedSlides.length} 页` : '';
+    els.failedSlidesBody.innerHTML =
+      `失败页面：${escapeHtml(previewList)}${escapeHtml(suffix)}。<br/>` +
+      `点击右侧<strong>「一键重试失败页面」</strong>仅重新下载失败页（已成功页面直接复用缓存，几秒完成）。`;
+  } else {
+    els.failedSlidesBanner.classList.remove('show');
+  }
+
   // Show low-res mosaic warning & API diagnostic info if any deck has <400px slides
   const lowResDecks = state.analyzedDecks.filter((d) => d.resolutionMeta?.hasMosaic);
   if (lowResDecks.length > 0) {
@@ -759,6 +829,7 @@ function renderDedupTab() {
     <span class="breakdown-pill">完全相同：<strong>${st.exactCount}</strong> 页</span>
     <span class="breakdown-pill">跨课件视觉重复：<strong>${st.crossDeckCount}</strong> 页</span>
     <span class="breakdown-pill">课件内视觉重复：<strong>${st.intraDeckCount}</strong> 页</span>
+    <span class="breakdown-pill">旧版原位更新：<strong>${st.revisionReplacedCount || 0}</strong> 页</span>
     <span class="breakdown-pill">低清/马赛克过滤与替换：<strong>${st.lowResCount}</strong> 页</span>
     <span class="breakdown-pill">动画增量前页：<strong>${st.animationCount}</strong> 页</span>
     <span class="breakdown-pill">空白页：<strong>${st.blankCount}</strong> 页</span>
@@ -1016,7 +1087,7 @@ function buildSummaryReportText(mergedFilename, separateEntries) {
     `- 选中课件数：${st.totalDecks} 份`,
     `- 原始总页数：${st.rawTotalPages} 页`,
     `- 合并完整版保留：${st.mergedKeptPages} 页`,
-    `- 共去除重复/低清页：${st.mergedRemovedPages} 页（完全相同 ${st.exactCount} / 跨课件重复 ${st.crossDeckCount} / 课件内重复 ${st.intraDeckCount} / 低清马赛克 ${st.lowResCount} / 动画前页 ${st.animationCount} / 空白页 ${st.blankCount} / 手动剔除 ${st.manualRemovedCount}）`,
+    `- 共去除重复/低清页：${st.mergedRemovedPages} 页（完全相同 ${st.exactCount} / 跨课件重复 ${st.crossDeckCount} / 课件内重复 ${st.intraDeckCount} / 旧版原位更新 ${st.revisionReplacedCount || 0} / 低清马赛克 ${st.lowResCount} / 动画前页 ${st.animationCount} / 空白页 ${st.blankCount} / 手动剔除 ${st.manualRemovedCount}）`,
     ``,
     `【第一份：合并完整版】`,
     `- ${mergedFilename}（${st.mergedKeptPages} 页）`,
@@ -1240,10 +1311,12 @@ function bindEvents() {
   els.foldAnimCheck.addEventListener('change', onDedupSettingChange);
   els.skipLowResCheck.addEventListener('change', onDedupSettingChange);
   els.skipBlankCheck.addEventListener('change', onDedupSettingChange);
+  els.revisionPolicySelect.addEventListener('change', onDedupSettingChange);
   els.keepPolicySelect.addEventListener('change', onDedupSettingChange);
   els.separateDedupSelect.addEventListener('change', onDedupSettingChange);
   els.addBookmarksCheck.addEventListener('change', renderExportTab);
   els.skipMosaicSeparateCheck.addEventListener('change', renderExportTab);
+  els.retryFailedSlidesBtn.addEventListener('click', () => handleFetchAndAnalyze('dedup'));
   els.toggleDiagBtn.addEventListener('click', () => {
     els.lowResDiagBox.classList.toggle('show');
   });
@@ -1271,21 +1344,63 @@ function bindEvents() {
   els.selectAllDecksBtn.addEventListener('click', () => {
     for (const d of getVisibleDecks()) state.selectedDeckIds.add(d.id);
     renderDeckList();
+    syncAnalyzedDecksOrder();
   });
 
   els.unselectAllDecksBtn.addEventListener('click', () => {
     for (const d of getVisibleDecks()) state.selectedDeckIds.delete(d.id);
     renderDeckList();
+    syncAnalyzedDecksOrder();
   });
 
   els.sortAscBtn.addEventListener('click', () => {
-    state.decks.sort((a, b) => (a.createTime || 0) - (b.createTime || 0));
+    state.decks.sort((a, b) => {
+      const ta = a.createTime || 0;
+      const tb = b.createTime || 0;
+      if (ta !== tb) return ta - tb;
+      const ga = a.sortGroup ?? 0;
+      const gb = b.sortGroup ?? 0;
+      if (ga !== gb) return ga - gb;
+      const sa = a.sortSeq ?? 0;
+      const sb = b.sortSeq ?? 0;
+      if (sa !== sb) return sa - sb;
+      return (a.subSeq ?? 0) - (b.subSeq ?? 0);
+    });
     renderDeckList();
+    syncAnalyzedDecksOrder(true);
   });
 
   els.sortDescBtn.addEventListener('click', () => {
-    state.decks.sort((a, b) => (b.createTime || 0) - (a.createTime || 0));
+    state.decks.sort((a, b) => {
+      const ta = a.createTime || 0;
+      const tb = b.createTime || 0;
+      if (ta !== tb) return tb - ta;
+      const ga = a.sortGroup ?? 0;
+      const gb = b.sortGroup ?? 0;
+      if (ga !== gb) return gb - ga;
+      const sa = a.sortSeq ?? 0;
+      const sb = b.sortSeq ?? 0;
+      if (sa !== sb) return sb - sa;
+      return (a.subSeq ?? 0) - (b.subSeq ?? 0);
+    });
     renderDeckList();
+    syncAnalyzedDecksOrder(true);
+  });
+
+  els.sortTitleBtn.addEventListener('click', () => {
+    state.decks.sort((a, b) => {
+      const cmp = (a.title || '').localeCompare(b.title || '', 'zh-CN', {
+        numeric: true,
+        sensitivity: 'base',
+      });
+      if (cmp !== 0) return cmp;
+      const ta = a.createTime || 0;
+      const tb = b.createTime || 0;
+      if (ta !== tb) return ta - tb;
+      return (a.subSeq ?? 0) - (b.subSeq ?? 0);
+    });
+    renderDeckList();
+    syncAnalyzedDecksOrder(true);
   });
 
   document.querySelectorAll('[data-source]').forEach((chip) => {

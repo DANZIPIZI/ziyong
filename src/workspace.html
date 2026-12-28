@@ -126,9 +126,20 @@
 
             <div class="field">
               <label class="check-row">
-                <input type="checkbox" id="skipBlankCheck" />
+                <input type="checkbox" id="skipBlankCheck" checked />
                 <span>自动过滤纯白 / 纯色空白页</span>
               </label>
+              <div class="field-hint">自动剔除如 1 页纯白占位 PPT 等无效空白页</div>
+            </div>
+
+            <div class="field">
+              <div class="field-label"><span>同课件修订 / 续讲页对齐策略</span></div>
+              <select class="select" id="revisionPolicySelect">
+                <option value="replace_latest" selected>原位替换为新版（推荐：修订/批注页放回原位，绝不堆在末尾）</option>
+                <option value="keep_both_inline">保留新旧两版并原位紧邻（绝不放末尾）</option>
+                <option value="keep_first">原位保留首次版（仅原位插入新增页）</option>
+              </select>
+              <div class="field-hint">当后续课堂修改、勘误或续讲同一份 PPT 时，通过锚点对齐把页面插回原位置</div>
             </div>
 
             <div class="field">
@@ -210,8 +221,9 @@
             <div class="toolbar-group">
               <button class="btn btn-sm" id="selectAllDecksBtn">全选</button>
               <button class="btn btn-sm" id="unselectAllDecksBtn">全不选</button>
-              <button class="btn btn-sm" id="sortAscBtn">正序 (第1讲→最后)</button>
+              <button class="btn btn-sm" id="sortAscBtn">按时间正序</button>
               <button class="btn btn-sm" id="sortDescBtn">倒序</button>
+              <button class="btn btn-sm" id="sortTitleBtn" title="按标题中的章节/数字自然排序（如 第1章→第2章→第10章）">按标题排序</button>
             </div>
             <div class="toolbar-group">
               <button class="filter-chip active" data-source="all">全部</button>
@@ -242,6 +254,14 @@
 
       <!-- TAB 2: Deduplication Preview & Manual Fine-Tuning -->
       <div class="tab-panel" id="panel-dedup">
+        <div class="warn-banner warn-banner-danger" id="failedSlidesBanner">
+          <div class="warn-banner-head">
+            <span id="failedSlidesTitle">检测到有页面加载失败</span>
+            <button class="btn btn-sm btn-danger-soft" id="retryFailedSlidesBtn">一键重试失败页面</button>
+          </div>
+          <div id="failedSlidesBody"></div>
+        </div>
+
         <div class="warn-banner" id="lowResWarnBanner">
           <div class="warn-banner-head">
             <span id="lowResWarnTitle">检测到部分「课件推送」为服务器下发的低清缩略图（如 128×72 马赛克）</span>

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "长江雨课堂课件助手",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "一键抓取长江雨课堂整门课程课件，智能去除重复页，同时导出合并完整版 PDF（带目录书签）与各课件分开版 PDF/ZIP。",
   "permissions": [
     "storage",

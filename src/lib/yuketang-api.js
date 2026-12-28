@@ -125,35 +125,67 @@ export function extractImageUrlFromSlide(slide) {
 }
 
 /**
- * Normalize a raw array of Yuketang slide objects into clean slide descriptors.
+ * Parse a finite numeric slide page index from raw API field (supports both number and numeric string).
+ */
+function parseSlideNumber(val) {
+  if (val === null || val === undefined || val === '') return null;
+  const n = Number(val);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+/**
+ * Fallback: extract numeric slide index from Yuketang CDN URL pattern like `/cover12_...jpg` or `/slide_12.jpg`.
+ */
+function extractSlideNumberFromUrl(url) {
+  if (typeof url !== 'string') return null;
+  try {
+    const clean = decodeURIComponent(url.split('?')[0]);
+    const m =
+      clean.match(/\/cover(\d+)[_.-]/i) ||
+      clean.match(/\/slide[_-]?(\d+)[_.-]/i) ||
+      clean.match(/\/page[_-]?(\d+)[_.-]/i);
+    if (m) {
+      const n = parseInt(m[1], 10);
+      if (Number.isFinite(n) && n >= 0) return n;
+    }
+  } catch {
+    // Ignore malformed URI
+  }
+  return null;
+}
+
+/**
+ * Normalize a raw array of Yuketang slide objects into clean, deterministically ordered slide descriptors.
  */
 export function normalizeSlideArray(rawSlides, deckWidth = 0, deckHeight = 0) {
   if (!Array.isArray(rawSlides)) return [];
   const normalized = [];
+  let explicitIndexCount = 0;
 
   for (let i = 0; i < rawSlides.length; i++) {
     const s = rawSlides[i];
     const candidates = extractCandidateUrlsFromSlide(s);
     if (candidates.length === 0) continue;
 
-    const index =
-      typeof s?.PageIndex === 'number'
-        ? s.PageIndex
-        : typeof s?.Index === 'number'
-          ? s.Index
-          : typeof s?.index === 'number'
-            ? s.index
-            : typeof s?.Page === 'number'
-              ? s.Page
-              : typeof s?.page === 'number'
-                ? s.page
-                : i + 1;
+    const explicitIdx =
+      parseSlideNumber(s?.PageIndex) ??
+      parseSlideNumber(s?.pageIndex) ??
+      parseSlideNumber(s?.page_index) ??
+      parseSlideNumber(s?.Index) ??
+      parseSlideNumber(s?.index) ??
+      parseSlideNumber(s?.Page) ??
+      parseSlideNumber(s?.page) ??
+      parseSlideNumber(s?.SlideIndex) ??
+      parseSlideNumber(s?.slide_index);
 
+    const urlIdx = explicitIdx === null ? extractSlideNumberFromUrl(candidates[0].url) : null;
+    if (explicitIdx !== null) explicitIndexCount += 1;
+
+    const pageIndex = explicitIdx ?? urlIdx ?? i + 1;
     const width = Number(s?.Width || s?.width || deckWidth || 0);
     const height = Number(s?.Height || s?.height || deckHeight || 0);
     const hasProblem = Boolean(s?.Problem || s?.problem || s?.ProblemID || s?.problem_id);
 
-    // Collect concise diagnostic key list on first 2 slides so user can inspect low-res API causes
     const debugFields =
       i < 2 && s && typeof s === 'object'
         ? Object.keys(s).filter((k) => {
@@ -164,7 +196,8 @@ export function normalizeSlideArray(rawSlides, deckWidth = 0, deckHeight = 0) {
 
     normalized.push({
       slideId: String(s?.ID || s?.id || s?.SlideID || s?.slide_id || s?.slideId || `${i + 1}`),
-      pageIndex: index,
+      pageIndex,
+      hasExplicitIndex: explicitIdx !== null || urlIdx !== null,
       originalOrder: i,
       url: candidates[0].url,
       urlField: candidates[0].field,
@@ -177,12 +210,13 @@ export function normalizeSlideArray(rawSlides, deckWidth = 0, deckHeight = 0) {
     });
   }
 
-  // Sort by numeric pageIndex if all indices are distinct positive numbers and out of order
-  if (normalized.length > 1) {
-    const uniqueIdx = new Set(normalized.map((s) => s.pageIndex));
-    if (uniqueIdx.size === normalized.length) {
-      normalized.sort((a, b) => a.pageIndex - b.pageIndex);
-    }
+  // Always stable-sort by numeric pageIndex when explicit indices exist (even if duplicates or gaps exist!)
+  // Tie-break by originalOrder so playback/API duplicates never randomly shuffle slides.
+  if (normalized.length > 1 && (explicitIndexCount > 0 || normalized.every((s) => s.hasExplicitIndex))) {
+    normalized.sort((a, b) => {
+      if (a.pageIndex !== b.pageIndex) return a.pageIndex - b.pageIndex;
+      return a.originalOrder - b.originalOrder;
+    });
   }
 
   return normalized;
@@ -430,9 +464,10 @@ async function fetchAllLearningLogs(origin, classroomId, fetchOpts, onProgress) 
       }
     }
 
-    // Stop if server ignored pagination or we got fewer than a full page
-    if (addedThisPage === 0 || activities.length < 20) break;
+    // Stop if server ignored pagination or signaled no more pages
+    if (addedThisPage === 0) break;
     if (json?.data?.has_more === false) break;
+    if (json?.data?.has_more !== true && activities.length < 20) break;
   }
 
   return all;
@@ -534,6 +569,37 @@ async function fetchLessonPresentations(origin, classroomId, lessonId, baseTitle
     }
   } catch {
     // Fallback below
+  }
+
+  // Strategy 1b: /api/v3/classroom-report/student/review (timelineList preserves exact lesson presentation order)
+  if (presentationCandidates.length === 0 && decks.length === 0) {
+    try {
+      const review = await yktFetchJson(
+        origin,
+        `/api/v3/classroom-report/student/review?lesson_id=${lessonId}`,
+        fetchOpts
+      );
+      const timeline =
+        review?.data?.timelineList ||
+        review?.data?.timeline ||
+        review?.data?.presentations ||
+        [];
+      if (Array.isArray(timeline)) {
+        for (const item of timeline) {
+          const id = String(
+            item?.presentationId || item?.presentation_id || item?.pptId || ''
+          );
+          if (id) {
+            presentationCandidates.push({
+              id,
+              title: item?.title || item?.presentationName || item?.name || '',
+            });
+          }
+        }
+      }
+    } catch {
+      // Fallback below
+    }
   }
 
   // Strategy 2: /api/v3/lesson-summary/student
@@ -697,9 +763,9 @@ async function scanChapterCourseware(origin, classroomId, meta, fetchOpts, onPro
   if (leaves.length === 0) return decks;
 
   onProgress?.(`正在检查 ${leaves.length} 个章节学习单元...`);
-  let orderCounter = 0;
 
-  await runWithConcurrency(leaves, 4, async (leaf) => {
+  // Use deterministic leafIdx from chapter tree traversal (never a racing counter inside concurrency!)
+  await runWithConcurrency(leaves, 4, async (leaf, leafIdx) => {
     try {
       const info = await yktFetchJson(
         origin,
@@ -707,7 +773,7 @@ async function scanChapterCourseware(origin, classroomId, meta, fetchOpts, onPro
         fetchOpts
       );
       const ci = info?.data?.content_info || info?.data || {};
-      orderCounter += 1;
+      const leafTime = Number(info?.data?.create_time || 0);
 
       // Case 1: Leaf embeds a courseware_id (cards/detlist)
       const cwId = ci.courseware_id || ci.card_id || ci.leaf_type_id;
@@ -722,7 +788,10 @@ async function scanChapterCourseware(origin, classroomId, meta, fetchOpts, onPro
               sourceLabel: '章节课件',
               title: leaf.name || cardData.title,
               chapterPath: leaf.chapterPath,
-              createTime: info?.data?.create_time || orderCounter,
+              createTime: leafTime,
+              sortGroup: 2,
+              sortSeq: leafIdx,
+              subSeq: 0,
               slides: cardData.slides,
             });
             return;
@@ -742,7 +811,8 @@ async function scanChapterCourseware(origin, classroomId, meta, fetchOpts, onPro
           leaf.name,
           fetchOpts
         );
-        for (const ld of lessonDecks) {
+        for (let subIdx = 0; subIdx < lessonDecks.length; subIdx++) {
+          const ld = lessonDecks[subIdx];
           decks.push({
             id: `chapter_${ld.sourceKey}`,
             sourceKey: ld.sourceKey,
@@ -750,7 +820,10 @@ async function scanChapterCourseware(origin, classroomId, meta, fetchOpts, onPro
             sourceLabel: '章节课堂',
             title: ld.title || leaf.name,
             chapterPath: leaf.chapterPath,
-            createTime: info?.data?.create_time || orderCounter,
+            createTime: leafTime,
+            sortGroup: 2,
+            sortSeq: leafIdx,
+            subSeq: subIdx,
             slides: ld.slides,
           });
         }
@@ -767,7 +840,10 @@ async function scanChapterCourseware(origin, classroomId, meta, fetchOpts, onPro
           sourceLabel: '章节图文',
           title: leaf.name || direct.title,
           chapterPath: leaf.chapterPath,
-          createTime: info?.data?.create_time || orderCounter,
+          createTime: leafTime,
+          sortGroup: 2,
+          sortSeq: leafIdx,
+          subSeq: 0,
           slides: direct.slides,
         });
       }
@@ -776,6 +852,7 @@ async function scanChapterCourseware(origin, classroomId, meta, fetchOpts, onPro
     }
   });
 
+  decks.sort((a, b) => (a.sortSeq - b.sortSeq) || (a.subSeq - b.subSeq));
   return decks;
 }
 
@@ -809,22 +886,27 @@ export async function scanCourseware(originInput, classroomId, options = {}, onP
   const cardActivities = [];
   const lessonActivities = [];
 
-  for (const act of activities) {
+  // Activities come newest-first (sort=-1); record reverse sequence so older items get smaller sortSeq
+  for (let i = 0; i < activities.length; i++) {
+    const act = activities[i];
     const type = Number(act.type ?? act.actype ?? -1);
     const cwId = String(act.courseware_id || act.id || '');
     if (!cwId) continue;
+    const revSeq = activities.length - i;
 
     if (type === 2) {
       cardActivities.push({
         coursewareId: cwId,
         title: act.title || act.name || `课件 ${cwId}`,
         createTime: Number(act.create_time || act.created || 0),
+        sortSeq: revSeq,
       });
     } else if (type === 14) {
       lessonActivities.push({
         lessonId: String(act.courseware_id || act.lesson_id || act.id),
         title: act.title || act.name || `课堂 ${cwId}`,
         createTime: Number(act.create_time || act.created || 0),
+        sortSeq: revSeq,
       });
     }
   }
@@ -849,6 +931,9 @@ export async function scanCourseware(originInput, classroomId, options = {}, onP
             sourceLabel: '课件推送',
             title: item.title || res.title || `课件 ${item.coursewareId}`,
             createTime: item.createTime,
+            sortGroup: 1,
+            sortSeq: item.sortSeq,
+            subSeq: 0,
             slides: res.slides,
           });
         }
@@ -875,7 +960,8 @@ export async function scanCourseware(originInput, classroomId, options = {}, onP
           item.title,
           fetchOpts
         );
-        for (const ld of lessonDecks) {
+        for (let subIdx = 0; subIdx < lessonDecks.length; subIdx++) {
+          const ld = lessonDecks[subIdx];
           addDeck({
             id: `lesson_${ld.sourceKey.replace(/[^a-zA-Z0-9_-]/g, '_')}`,
             sourceKey: ld.sourceKey,
@@ -883,6 +969,9 @@ export async function scanCourseware(originInput, classroomId, options = {}, onP
             sourceLabel: '课堂PPT',
             title: ld.title || item.title,
             createTime: item.createTime,
+            sortGroup: 1,
+            sortSeq: item.sortSeq,
+            subSeq: subIdx,
             slides: ld.slides,
           });
         }
@@ -911,7 +1000,8 @@ export async function scanCourseware(originInput, classroomId, options = {}, onP
   }
 
   // 3. Merge passively intercepted decks (matching this classroom or untagged)
-  for (const cap of interceptedDecks) {
+  for (let capIdx = 0; capIdx < interceptedDecks.length; capIdx++) {
+    const cap = interceptedDecks[capIdx];
     if (
       cap.classroomId &&
       classroomId &&
@@ -926,12 +1016,28 @@ export async function scanCourseware(originInput, classroomId, options = {}, onP
       sourceLabel: '页面捕获',
       title: cap.title || '页面实时捕获课件',
       createTime: cap.capturedAt || Date.now(),
+      sortGroup: 3,
+      sortSeq: capIdx,
+      subSeq: 0,
       slides: cap.slides || [],
     });
   }
 
-  // Default chronological order: oldest -> newest so Chapter 1 comes first when merged
-  decks.sort((a, b) => (a.createTime || 0) - (b.createTime || 0));
+  // Deterministic chronological sort: oldest -> newest, with strict tie-breakers
+  // (never lets concurrent network completion timing shuffle PPT 1 / PPT 2 or chapter leaves!)
+  decks.sort((a, b) => {
+    const ta = a.createTime || 0;
+    const tb = b.createTime || 0;
+    if (ta !== tb) {
+      // Put dated decks ahead of undated decks only if neither has createTime; otherwise strict chronological
+      if (ta > 0 && tb > 0) return ta - tb;
+      if (ta > 0) return -1;
+      if (tb > 0) return 1;
+    }
+    if ((a.sortGroup ?? 9) !== (b.sortGroup ?? 9)) return (a.sortGroup ?? 9) - (b.sortGroup ?? 9);
+    if ((a.sortSeq ?? 0) !== (b.sortSeq ?? 0)) return (a.sortSeq ?? 0) - (b.sortSeq ?? 0);
+    return (a.subSeq ?? 0) - (b.subSeq ?? 0);
+  });
 
   onProgress?.(`扫描完成，共发现 ${decks.length} 份课件`);
   return { meta, decks };
